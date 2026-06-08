@@ -35,6 +35,19 @@ class GGUFAttention:
         self.k_norm = GGUFTensorModule()
 
 
+class GGUFLinearAttention:
+    def __init__(self):
+        self.in_proj_qkv = GGUFTensorModule()
+        self.in_proj_z = GGUFTensorModule()
+        self.in_proj_b = GGUFTensorModule()
+        self.in_proj_a = GGUFTensorModule()
+        self.conv1d = GGUFTensorModule()
+        self.dt_bias = None
+        self.A_log = GGUFTensorModule()
+        self.norm = GGUFTensorModule()
+        self.out_proj = GGUFTensorModule()
+
+
 class GGUFMLP:
     def __init__(self):
         self.gate_proj = GGUFTensorModule()
@@ -49,6 +62,7 @@ class GGUFDecoderLayer:
         self.layer_id = layer_id
         self.input_layernorm = GGUFTensorModule()
         self.self_attn = GGUFAttention()
+        self.linear_attn = GGUFLinearAttention()
         self.post_attention_layernorm = GGUFTensorModule()
         self.mlp = GGUFMLP()
 
@@ -106,7 +120,7 @@ class GGUFModel:
                     module.input_layernorm.bias = data
                 elif bool(re.match(r"^blk\.\d+\.attn_q\.weight$", name)):
                     # blk.layer_id.attn_q.weight
-                    q_shape = [head_size * num_attn_heads, hidden_size]
+                    q_shape = [data.shape[0], hidden_size]
                     module.self_attn.q_proj.weight = data.reshape(q_shape)
                 elif bool(re.match(r"^blk\.\d+\.attn_q\.bias$", name)):
                     # blk.layer_id.attn_q.bias
@@ -139,7 +153,7 @@ class GGUFModel:
                     module.self_attn.v_proj.bias = data
                 elif bool(re.match(r"^blk\.\d+\.attn_output\.weight$", name)):
                     # blk.layer_id.attn_output.weight
-                    o_shape = [hidden_size, head_size * num_attn_heads]
+                    o_shape = [hidden_size, data.shape[1]]
                     module.self_attn.o_proj.weight = data.reshape(o_shape)
                 elif bool(re.match(r"^blk\.\d+\.attn_output\.bias$", name)):
                     # blk.layer_id.attn_output.bias
@@ -174,14 +188,17 @@ class GGUFModel:
                 # Match against fused layers
                 elif bool(re.match(r"^blk\.\d+\.attn_qkv\.weight$", name)):
                     # blk.layer_id.attn_qkv.weight
-                    q_size = num_attn_heads * head_size
-                    kv_size = num_kv_heads * head_size
-                    qkv_shape = [q_size + kv_size + kv_size, hidden_size]
-                    qkv = data.reshape(qkv_shape)
+                    if data.shape[0] == num_attn_heads * head_size + 2 * num_kv_heads * head_size:
+                        q_size = num_attn_heads * head_size
+                        kv_size = num_kv_heads * head_size
+                        qkv_shape = [q_size + kv_size + kv_size, hidden_size]
+                        qkv = data.reshape(qkv_shape)
 
-                    module.self_attn.q_proj.weight = qkv[:q_size, :]
-                    module.self_attn.k_proj.weight = qkv[q_size : q_size + kv_size, :]
-                    module.self_attn.v_proj.weight = qkv[q_size + kv_size :, :]
+                        module.self_attn.q_proj.weight = qkv[:q_size, :]
+                        module.self_attn.k_proj.weight = qkv[q_size : q_size + kv_size, :]
+                        module.self_attn.v_proj.weight = qkv[q_size + kv_size :, :]
+                    else:
+                        module.linear_attn.in_proj_qkv.weight = data
                 elif bool(re.match(r"^blk\.\d+\.attn_qkv\.bias$", name)):
                     # blk.layer_id.attn_qkv.bias
                     q_size = num_attn_heads * head_size
@@ -190,6 +207,48 @@ class GGUFModel:
                     module.self_attn.q_proj.bias = data[:q_size]
                     module.self_attn.k_proj.bias = data[q_size : q_size + kv_size]
                     module.self_attn.v_proj.bias = data[q_size + kv_size :]
+                elif bool(re.match(r"^blk\.\d+\.attn_gate\.weight$", name)):
+                    # blk.layer_id.attn_gate.weight
+                    module.linear_attn.in_proj_z.weight = data
+                elif bool(re.match(r"^blk\.\d+\.attn_gate\.bias$", name)):
+                    # blk.layer_id.attn_gate.bias
+                    module.linear_attn.in_proj_z.bias = data
+                elif bool(re.match(r"^blk\.\d+\.ssm_alpha\.weight$", name)):
+                    # blk.layer_id.ssm_alpha.weight
+                    module.linear_attn.in_proj_a.weight = data
+                elif bool(re.match(r"^blk\.\d+\.ssm_alpha\.bias$", name)):
+                    # blk.layer_id.ssm_alpha.bias
+                    module.linear_attn.in_proj_a.bias = data
+                elif bool(re.match(r"^blk\.\d+\.ssm_beta\.weight$", name)):
+                    # blk.layer_id.ssm_beta.weight
+                    module.linear_attn.in_proj_b.weight = data
+                elif bool(re.match(r"^blk\.\d+\.ssm_beta\.bias$", name)):
+                    # blk.layer_id.ssm_beta.bias
+                    module.linear_attn.in_proj_b.bias = data
+                elif bool(re.match(r"^blk\.\d+\.ssm_conv1d\.weight$", name)):
+                    # blk.layer_id.ssm_conv1d.weight
+                    module.linear_attn.conv1d.weight = data
+                elif bool(re.match(r"^blk\.\d+\.ssm_conv1d\.bias$", name)):
+                    # blk.layer_id.ssm_conv1d.bias
+                    module.linear_attn.conv1d.bias = data
+                elif bool(re.match(r"^blk\.\d+\.ssm_dt\.bias$", name)):
+                    # blk.layer_id.ssm_dt.bias
+                    module.linear_attn.dt_bias = data
+                elif bool(re.match(r"^blk\.\d+\.ssm_a$", name)):
+                    # blk.layer_id.ssm_a
+                    module.linear_attn.A_log.data = data
+                elif bool(re.match(r"^blk\.\d+\.ssm_norm\.weight$", name)):
+                    # blk.layer_id.ssm_norm.weight
+                    module.linear_attn.norm.weight = data
+                elif bool(re.match(r"^blk\.\d+\.ssm_norm\.bias$", name)):
+                    # blk.layer_id.ssm_norm.bias
+                    module.linear_attn.norm.bias = data
+                elif bool(re.match(r"^blk\.\d+\.ssm_out\.weight$", name)):
+                    # blk.layer_id.ssm_out.weight
+                    module.linear_attn.out_proj.weight = data
+                elif bool(re.match(r"^blk\.\d+\.ssm_out\.bias$", name)):
+                    # blk.layer_id.ssm_out.bias
+                    module.linear_attn.out_proj.bias = data
                 elif bool(re.match(r"^blk\.\d+\.ffn_up\.weight$", name)) and data.shape[0] != intermediate_size:
                     # blk.layer_id.ffn_up.weight (gate_up_proj.weight)
                     module.mlp.gate_proj.weight = data[:intermediate_size, :]
@@ -365,6 +424,11 @@ class GGUFModel:
             model = GGUFModel(
                 input_path, head_size, hidden_size, intermediate_size, num_attn_heads, num_kv_heads, vocab_size
             )
+        elif model_type == "Qwen3_5ForConditionalGeneration":
+            model = GGUFModel(
+                input_path, head_size, hidden_size, intermediate_size, num_attn_heads, num_kv_heads, vocab_size
+            )
+            model.swap_norm_types()
         else:
             raise NotImplementedError(f"The {model_type} model is not currently supported.")
 
