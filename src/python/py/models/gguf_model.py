@@ -31,6 +31,8 @@ class GGUFAttention:
         self.v_proj = GGUFTensorModule()
         self.o_proj = GGUFTensorModule()
         self.rotary_emb = GGUFTensorModule()
+        self.q_norm = GGUFTensorModule()
+        self.k_norm = GGUFTensorModule()
 
 
 class GGUFMLP:
@@ -113,6 +115,18 @@ class GGUFModel:
                     # blk.layer_id.attn_k.weight
                     k_shape = [head_size * num_kv_heads, hidden_size]
                     module.self_attn.k_proj.weight = data.reshape(k_shape)
+                elif bool(re.match(r"^blk\.\d+\.attn_q_norm\.weight$", name)):
+                    # blk.layer_id.attn_q_norm.weight
+                    module.self_attn.q_norm.weight = data
+                elif bool(re.match(r"^blk\.\d+\.attn_q_norm\.bias$", name)):
+                    # blk.layer_id.attn_q_norm.bias
+                    module.self_attn.q_norm.bias = data
+                elif bool(re.match(r"^blk\.\d+\.attn_k_norm\.weight$", name)):
+                    # blk.layer_id.attn_k_norm.weight
+                    module.self_attn.k_norm.weight = data
+                elif bool(re.match(r"^blk\.\d+\.attn_k_norm\.bias$", name)):
+                    # blk.layer_id.attn_k_norm.bias
+                    module.self_attn.k_norm.bias = data
                 elif bool(re.match(r"^blk\.\d+\.attn_k\.bias$", name)):
                     # blk.layer_id.attn_k.bias
                     module.self_attn.k_proj.bias = data
@@ -231,7 +245,7 @@ class GGUFModel:
         """
         Return list of modules in GGUF model in order of appearance in the model
         """
-        return [self.embedding] + self.layers + [self.final_norm, self.lm_head]
+        return [self.embedding, *self.layers, self.final_norm, self.lm_head]
 
     def undo_permute(self, head_size, hidden_size, num_attn_heads, num_kv_heads):
         """
@@ -344,6 +358,10 @@ class GGUFModel:
                 input_path, head_size, hidden_size, intermediate_size, num_attn_heads, num_kv_heads, vocab_size
             )
         elif model_type == "Qwen2ForCausalLM":
+            model = GGUFModel(
+                input_path, head_size, hidden_size, intermediate_size, num_attn_heads, num_kv_heads, vocab_size
+            )
+        elif model_type == "Qwen3ForCausalLM":
             model = GGUFModel(
                 input_path, head_size, hidden_size, intermediate_size, num_attn_heads, num_kv_heads, vocab_size
             )
